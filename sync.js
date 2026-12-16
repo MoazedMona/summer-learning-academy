@@ -3,14 +3,14 @@ window.AcademySync = (() => {
   'use strict';
   const KEY = 'summer-academy-family-link-v1';
   const kids = { rayan: { id: 1, prefix: 'J', name: 'Rayan' }, radin: { id: 2, prefix: 'S', name: 'Radin' } };
-  const permitted = {rayan:['memory','juniorMath','reading','writing','brain'],radin:['memory','seniorMath','physics','chemistry','biology','earth','social','brain']};
+  const permitted = {rayan:['memory','juniorMath','reading','writing','brain'],radin:['memory','seniorMath','physics','chemistry','biology','earth','social','reading','brain']};
   const h = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const cfg = window.ACADEMY_SYNC_CONFIG || {};
   const configured = Boolean(/^https:\/\/[^/]+$/.test(cfg.url || '') && cfg.publishableKey);
   const validCode = (code, prefix) => new RegExp('^SLA-' + prefix + '-[0-9a-f]{64}$').test(code);
   const codeFor = prefix => 'SLA-' + prefix + '-' + Array.from(crypto.getRandomValues(new Uint8Array(32)), n => n.toString(16).padStart(2,'0')).join('');
   const now = () => new Date().toLocaleString('en-NZ', {dateStyle:'medium',timeStyle:'short'});
-  const initial = {device: null, parent: null, child: {}, generated: null, lastUpload: {}};
+  const initial = {device: null, parent: null, child: {}, generated: null, lastUpload: {}, partialReading: false};
   let settings = initial;
   try { const saved = JSON.parse(localStorage.getItem(KEY) || 'null'); if (saved && typeof saved === 'object') settings = {...initial,...saved,child:saved.child || {},lastUpload:saved.lastUpload || {}}; } catch {}
   let data = null, currentProfile = () => null, refresh = () => {}, rows = [], notice = '', busy = false, revealed = false, qrKey = null, pendingLink = null, onOpenPairing = () => {};
@@ -37,11 +37,11 @@ window.AcademySync = (() => {
       throw e;
     } finally {clearTimeout(timer)}
   }
-  function summary(profile) {
+  function summary(profile,includeSeniorReading=true) {
     const obj = data?.()?.[profile] || {}, out = {version:1,total:0,independent:0,supported:0,review:0,needsPractice:0,subjects:{},days:{},skills:{}};
     const hs = Array.isArray(obj.history) ? obj.history : [];
     for(const r of hs) {
-      if(!r || !permitted[profile]?.includes(r.subject))continue;
+      if(!r || !permitted[profile]?.includes(r.subject)||(!includeSeniorReading&&profile==='radin'&&r.subject==='reading'))continue;
       out.total++;
       const status=r.status==='Independent'?'independent':r.status==='Supported'?'supported':r.status==='Parent review'?'review':'needsPractice';
       out[status]++;
@@ -59,6 +59,18 @@ window.AcademySync = (() => {
     }
     return out;
   }
+  async function uploadSummary(profile, token, device) {
+    const full=summary(profile);
+    const args={p_token:token,p_profile:kids[profile].id,p_device:device,p_summary:full};
+    const ok=await rpc('academy_upload',args);
+    if(ok===true)return {ok:true,partial:false,total:full.total};
+    if(profile==='radin'&&full.subjects.reading?.total){
+      const compatible=summary(profile,false);
+      const retry=await rpc('academy_upload',{...args,p_summary:compatible});
+      if(retry===true)return {ok:true,partial:true,total:compatible.total};
+    }
+    return {ok:false,partial:false,total:0};
+  }
   function markDirty(profile) {
     if(!settings.child[profile])return;
     dirty.add(profile);revisions[profile]=(revisions[profile]||0)+1;
@@ -73,10 +85,10 @@ window.AcademySync = (() => {
         const token=settings.child[profile];if(!token){dirty.delete(profile);continue}
         const revision=revisions[profile], device=ensureDevice();
         try {
-          const ok=await rpc('academy_upload',{p_token:token,p_profile:kids[profile].id,p_device:device,p_summary:summary(profile)});
-          if(ok!==true)throw Error('Upload rejected. Check the family connection or pair using the correct original learning app.');
+          const result=await uploadSummary(profile,token,device);
+          if(!result.ok)throw Error('Upload rejected. Check the family connection or pair using the correct original learning app.');
           if(revisions[profile]===revision)dirty.delete(profile);
-          save({...settings,lastUpload:{...settings.lastUpload,[profile]:now()}});delete uploadError[profile];
+          save({...settings,lastUpload:{...settings.lastUpload,[profile]:now()},partialReading:profile==='radin'?result.partial:settings.partialReading});delete uploadError[profile];
         } catch(e) { uploadError[profile]=e.message; }
       }
     } finally {running=false;refreshStatus();if(dirty.size&&navigator.onLine){clearTimeout(scheduled);scheduled=setTimeout(flush,15000)}}
@@ -140,7 +152,7 @@ window.AcademySync = (() => {
     return '<div class="pair-card"><strong>'+h(title)+'</strong><p class="muted">'+h(desc)+'</p><div class="row">'+button('qr:'+qk,qrKey===qk?'Hide QR':'Show QR','primary')+button('copy:'+k,'Copy code')+(qk==='family'?button('copyLink:family','Copy family link'):'')+'</div>'+(qrKey===qk?qrGraphic(qk):'')+'</div>';
   }
   const button = (action,label,cls='outline') => '<button class="'+cls+'" data-sync="'+action+'">'+h(label)+'</button>';
-  const labels = {memory:'Memory',juniorMath:'Maths',reading:'Reading',writing:'Writing',brain:'Brain challenge',seniorMath:'Maths',physics:'Physics',chemistry:'Chemistry',biology:'Biology',earth:'Earth & Space',social:'Social Science'};
+  const labels = {memory:'Memory',juniorMath:'Maths',reading:'English & Comprehension',writing:'Writing',brain:'Brain challenge',seniorMath:'Maths',physics:'Physics',chemistry:'Chemistry',biology:'Biology',earth:'Earth & Space',social:'Social Science'};
   function remoteCard(profile) {
     const records=refreshedFor===settings.parent?rows.filter(x=>Number(x.profile)===kids[profile].id):[];
     const title=kids[profile].name, year=profile==='rayan'?'Years 5–6':'Years 9–10';
@@ -148,14 +160,14 @@ window.AcademySync = (() => {
     if(!records.length)return '<section class="learner-card">'+top+'<span class="sync-pill waiting">'+(reading?'Checking…':!settings.parent?'Not connected':readError?'Check connection':!lastRead?'Checking…':'Not received')+'</span></div><div class="learner-empty"><strong>'+(settings.parent?'No uploaded results yet':'Connect your parent view')+'</strong><p class="muted">'+(settings.parent?'On '+title+'’s original learning app, open Parent dashboard and tap Sync now.':'Pair this parent device to see '+title+'’s results.')+'</p></div></section>';
     const latest=records.reduce((best,x)=>Number(x.summary?.total||0)>Number(best.summary?.total||0)?x:best,records[0]), a=latest.summary||{}, d=new Date(), day=[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');
     const total=Number(a.total||0), independent=Number(a.independent||0), rate=total?Math.round(independent/total*100)+'%':'—';
-    return '<section class="learner-card">'+top+'<span class="sync-pill '+(readError?'waiting':'good')+'">'+(readError?'Last known':total?'Synced':'Paired · no answers')+'</span></div><div class="family-metrics"><div><span>Completed</span><b>'+h(total)+'</b></div><div><span>Today</span><b>'+h(a.days?.[day]||0)+'</b></div><div><span>Independent</span><b>'+h(rate)+'</b></div></div><div class="outcomes"><span>'+h(independent)+' independent</span><span>'+h(a.supported??0)+' with help</span><span>'+h(a.review??0)+' for review</span><span>'+h(a.needsPractice??0)+' needs practice</span></div>'+(total?'':'<div class="note">The connection worked, but this copy of the app has no answers. If '+title+' already studied, pair inside the original Home Screen app or browser instead.</div>')+'<p class="muted">Last upload: '+h(new Date(latest.updated_at).toLocaleString('en-NZ',{dateStyle:'medium',timeStyle:'short'}))+(records.length>1?' · Showing the device with the most recorded answers, to avoid double-counting.':'')+'</p><h4>Subject progress</h4>'+permitted[profile].map(k=>{const sub=a.subjects?.[k], count=Number(sub?.total||0), good=Number(sub?.independent||0), skills=Object.entries(a.skills?.[k]||{});return '<div class="subject-row"><div class="row"><strong class="grow">'+h(labels[k]||k)+'</strong><span class="muted">'+h(count)+' completed</span></div><div class="bar"><i style="width:'+(count?Math.min(100,good/count*100):0)+'%"></i></div>'+(skills.length?'<details><summary>Topic levels</summary><div class="filter">'+skills.map(([t,st])=>'<span class="badge">'+h(t)+' · L'+h(st.level)+(st.practice?' · Practise':st.mastered?' · Mastered':'')+'</span>').join('')+'</div></details>':'')+'</div>'}).join('')+'</section>';
+    return '<section class="learner-card">'+top+'<span class="sync-pill '+(readError?'waiting':'good')+'">'+(readError?'Last known':total?'Synced':'Paired · no answers')+'</span></div><div class="family-metrics"><div><span>Completed</span><b>'+h(total)+'</b></div><div><span>Today</span><b>'+h(a.days?.[day]||0)+'</b></div><div><span>Independent</span><b>'+h(rate)+'</b></div></div><div class="outcomes"><span>'+h(independent)+' independent</span><span>'+h(a.supported??0)+' with help</span><span>'+h(a.review??0)+' for review</span><span>'+h(a.needsPractice??0)+' needs practice</span></div>'+(total?'':'<div class="note">The connection worked, but this copy of the app has no answers. If '+title+' already studied, pair inside the original Home Screen app or browser instead.</div>')+'<p class="muted">Last upload: '+h(new Date(latest.updated_at).toLocaleString('en-NZ',{dateStyle:'medium',timeStyle:'short'}))+(records.length>1?' · Showing the device with the most recorded answers, to avoid double-counting.':'')+'</p><h4>Subject progress</h4>'+permitted[profile].map(k=>{const sub=a.subjects?.[k], count=Number(sub?.total||0), good=Number(sub?.independent||0), skills=Object.entries(a.skills?.[k]||{});return '<div class="subject-row"><div class="row"><strong class="grow">'+h(labels[k]||k)+'</strong><span class="muted">'+(profile==='radin'&&k==='reading'&&!sub?'No English results received':h(count)+' completed')+'</span></div><div class="bar"><i style="width:'+(count?Math.min(100,good/count*100):0)+'%"></i></div>'+(skills.length?'<details><summary>Topic levels</summary><div class="filter">'+skills.map(([t,st])=>'<span class="badge">'+h(t)+' · L'+h(st.level)+(st.practice?' · Practise':st.mastered?' · Mastered':'')+'</span>').join('')+'</div></details>':'')+'</div>'}).join('')+'</section>';
   }
   function remotePanel(){
     return '<div class="dashboard-connection"><div><span class="sync-pill '+(settings.parent?(readError?'waiting':'good'):'waiting')+'">'+(settings.parent?'Parent view connected':'Parent view not connected')+'</span><p class="muted">'+(readError?'Unable to refresh: '+h(readError):reading?'Checking online progress…':settings.parent?(lastRead?'Last checked: '+h(lastRead):'Waiting for first refresh…'):'Connect once to see both children here.')+'</p></div>'+(settings.parent?button('refresh','↻ Refresh results','primary'):'')+'</div><div class="family-grid">'+remoteCard('rayan')+remoteCard('radin')+'</div>';
   }
   function deviceStatus(profile){
     const count=summary(profile).total, connected=Boolean(settings.child[profile]);
-    return '<div class="device-info"><span class="sync-pill '+(connected?(uploadError[profile]?'waiting':'good'):'waiting')+'">'+(connected?(uploadError[profile]?'Sync problem':'Paired'):'Not paired here')+'</span><p><strong>'+count+'</strong> answers saved in this app.</p>'+(connected?'<p class="muted">'+(uploadError[profile]?h(uploadError[profile]):dirty.has(profile)?'Upload pending…':'Last upload: '+h(settings.lastUpload[profile]||'waiting for sync'))+'</p>':'')+(connected&&!count?'<p class="muted warning">If there should be earlier answers, this may be a different browser from the original learning app.</p>':'')+'</div>';
+    return '<div class="device-info"><span class="sync-pill '+(connected?(uploadError[profile]?'waiting':'good'):'waiting')+'">'+(connected?(uploadError[profile]?'Sync problem':'Paired'):'Not paired here')+'</span><p><strong>'+count+'</strong> answers saved in this app.</p>'+(connected?'<p class="muted">'+(uploadError[profile]?h(uploadError[profile]):dirty.has(profile)?'Upload pending…':'Last upload: '+h(settings.lastUpload[profile]||'waiting for sync'))+'</p>':'')+(connected&&profile==='radin'&&settings.partialReading?'<p class="muted warning">English answers are saved here. Other subjects sync normally; English summaries need the database update.</p>':'')+(connected&&!count?'<p class="muted warning">If there should be earlier answers, this may be a different browser from the original learning app.</p>':'')+'</div>';
   }
   function deviceCard(profile){
     const kid=kids[profile];
@@ -230,12 +242,12 @@ window.AcademySync = (() => {
         rows=result;lastRead=now();readError='';refreshedFor=parent;pendingLink=null;revealed=Boolean(useLink?.generated);notice='Parent view connected.';
       } else if(name==='pairChild'){
         if(!validCode(child,kid.prefix))throw Error('Enter the pairing code for '+kid.name+'.');
-        const ok=await rpc('academy_upload',{p_token:child,p_profile:kid.id,p_device:ensureDevice(),p_summary:summary(profile)});
-        if(ok!==true)throw Error('Pairing code is invalid or revoked.');
-        if(!save({...settings,child:{...settings.child,[profile]:child},lastUpload:{...settings.lastUpload,[profile]:now()}}))throw Error('Could not save the pairing.');
-        pendingLink=null;delete uploadError[profile];notice=kid.name+' paired! '+summary(profile).total+' saved answers uploaded. Future answers sync automatically.';if(settings.parent)await pull();
+        const result=await uploadSummary(profile,child,ensureDevice());
+        if(!result.ok)throw Error('Pairing code is invalid or revoked.');
+        if(!save({...settings,child:{...settings.child,[profile]:child},lastUpload:{...settings.lastUpload,[profile]:now()},partialReading:profile==='radin'?result.partial:settings.partialReading}))throw Error('Could not save the pairing.');
+        pendingLink=null;delete uploadError[profile];notice=kid.name+' paired! '+result.total+' saved answers uploaded. '+(result.partial?'English answers remain on this device until the database allows English summaries.':'Future answers sync automatically.');if(settings.parent)await pull();
       } else if(name==='refresh')await pull();
-      else if(name==='upload'){markDirty(profile);await flush();notice=uploadError[profile]||(!dirty.has(profile)?kid.name+': '+summary(profile).total+' saved answers uploaded.':'Upload pending — keep this app open and connected.');if(settings.parent&&!dirty.has(profile))await pull();}
+      else if(name==='upload'){markDirty(profile);await flush();notice=uploadError[profile]||(!dirty.has(profile)?kid.name+': '+summary(profile,!(profile==='radin'&&settings.partialReading)).total+' saved answers uploaded.'+(profile==='radin'&&settings.partialReading?' English results remain local until the database update.':''):'Upload pending — keep this app open and connected.');if(settings.parent&&!dirty.has(profile))await pull();}
       else if(name==='erase'){
         if(!settings.parent)throw Error('Parent code required.');
         const ok=await rpc('academy_erase',{p_token:settings.parent});
