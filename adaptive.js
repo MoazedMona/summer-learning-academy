@@ -7,6 +7,11 @@ const skillState=(profile,subject,topic)=>{
  profile.skills??={};let key=topicKey(subject,topic);
  return profile.skills[key]??=( {level:1,practice:false,independent:0,attempts:0,mastered:false} );
 };
+function learningOutcome(record){
+ if(record.grade==='Needs practice'||record.reasonGrade==='Improve reasoning')return 'Review';
+ if(record.grade==='Accepted')return record.hints||record.attempts>1?'Supported':'Independent';
+ return record.status;
+}
 function applyOutcome(profile,subject,topic,level,status){
  const s=skillState(profile,subject,topic),before=s.level;level=clampLevel(level);s.attempts++;
  if(status==='Independent'){
@@ -353,7 +358,7 @@ function conceptAdaptive(k,t,l,format,senior,seen){
  if(fresh.length&&l>2&&R(0,3)===0)return chooseOne(fresh);
  if(l<=2){
   let candidates=conceptPool(k,t,senior),source=candidates.length?chooseOne(candidates):null;
-  if(source){let incorrect=chooseOne(source.opts.filter(x=>x!==source.a)),pos=R(0,1),incorrectTask=R(0,1)===1,answerCorrect=pos?'B':'A',a=incorrectTask?(pos?'A':'B'):answerCorrect,prompt=source.q+'\nTwo learners suggest these answers:\nA. '+(pos?incorrect:source.a)+'\nB. '+(pos?source.a:incorrect)+'\n'+(incorrectTask?'Whose response needs correction?':'Whose response is correct?')+(format==='typed'?' Type A or B, then explain.':' Explain why.');return symbolic(t,prompt,a,[a==='A'?'B':'A'],source.h,source.ex,l,format);}
+  if(source){let incorrect=chooseOne(source.opts.filter(x=>x!==source.a)),pos=R(0,1),incorrectTask=R(0,1)===1,answerCorrect=pos?'B':'A',a=incorrectTask?(pos?'A':'B'):answerCorrect,prompt=source.q+'\nTwo learners suggest these answers:\nA. '+(pos?incorrect:source.a)+'\nB. '+(pos?source.a:incorrect)+'\n'+(incorrectTask?'Whose response needs correction?':'Whose response is correct?')+(format==='typed'?' Type A or B, then explain.':' Explain why.');if(!seen.has(prompt))return symbolic(t,prompt,a,[a==='A'?'B':'A'],source.h,source.ex,l,format);}
  }
  let combo=combinedConcept(k,t,l,format,senior);
  if(combo)return combo;
@@ -381,8 +386,8 @@ const readingContexts=[
  ['The library display','library display','a pile of mixed books','books arranged by topic','readers struggled to find a book','readers found books more easily','clear organisation helped people navigate','ask readers how quickly they found a book','organisation and helpful design']
 ];
 const firstNames=['Amir','Mia','Hana','Noah','Ella','Finn','Aroha','Leo','Maia','Sam','Luca','Tama','Sophie','Ben','Zoe','Ivy','Max','Nina'];
-function readingAdaptivePassage(profile){
- let ctx=chooseOne(readingContexts),names=shuffle(firstNames),[title,project,initial,change,first,result,cause,next,theme]=ctx,name=names[0],friend=names[1],day=chooseOne(['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday']),duration=R(10,30);
+function readingAdaptivePassage(profile,contextTitle){
+ let ctx=readingContexts.find(c=>c[0]===contextTitle)||chooseOne(readingContexts),names=shuffle(firstNames),[title,project,initial,change,first,result,cause,next,theme]=ctx,name=names[0],friend=names[1],day=chooseOne(['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday']),duration=R(10,30);
  let text=name+' and '+friend+' worked on their '+project+' during the holidays. On '+day+', '+name+' tried '+initial+'. After '+duration+' minutes, they compared their observations: '+first+'. '+name+' sighed, but '+friend+' suggested that the result could help them improve.\n\nThey changed to '+change+' and repeated their trial. This time, '+result+'. '+name+' thought '+cause+'. '+friend+' agreed that the idea seemed promising, but pointed out that one result was not enough to be certain. They recorded what happened in a notebook and decided their next step would be to '+next+'.\n\nBy the end of the session, they were proud of the progress they had made. They had discovered that mistakes can be useful clues when you pay attention to what they teach you.';
  let id=title+'|'+name+'|'+friend+'|'+day+'|'+duration;
  let M=(l,q,a,wrong,h,e)=>symbolic('Reading',q,a,wrong,h,e,l,'choice'),W=(l,q,a,h)=>openQ('Reading',q,a,h,l),E=(l,q,a,h)=>({...symbolic('Reading',q,a,[],h,a,l,'typed'),kind:'exact'});
@@ -415,6 +420,33 @@ function readingAdaptivePassage(profile){
 function readingQuestion(pass,l,format,seen){
  let pool=pass.qs.filter(q=>q.level===l&&(format==='choice'?q.opts:!q.opts));let fresh=pool.filter(q=>!seen.has(pass.id+'|'+q.q));return fresh.length?chooseOne(fresh):null;
 }
+// Once single-concept variants are exhausted, practise the same focus skill with
+// fresh combinations of short questions. Other facts come from the same subject.
+function freshReviewPair(k,t,l,format,senior,seen){
+ const distinct=rows=>[...new Map(rows.filter(q=>q.opts?.some(o=>o!==q.a)).map(q=>[q.q,q])).values()];
+ const own=distinct(conceptPool(k,t,senior)),all=distinct([ ...own,...topicList(k,senior).filter(x=>x!==t).flatMap(x=>conceptPool(k,x,senior)) ]);
+ const anchors=shuffle(own), companions=shuffle(all);
+ for(const a of anchors)for(const b of companions){
+  if(a.q===b.q) continue;
+  const prompt= 'Practise two short ideas. The first is your focus skill.\n1. '+a.q+'\n2. '+b.q+'\n'+(format==='choice'?'Choose the correct pair of answers.':'Write both answers, separated by a slash.');
+  if(seen.has(prompt))continue;
+  const correct=a.a+' / '+b.a, w1=chooseOne(a.opts.filter(o=>o!==a.a)),w2=chooseOne(b.opts.filter(o=>o!==b.a));
+  const clue=a.h+' Then: '+b.h,ex='1. '+a.ex+'\n2. '+b.ex;
+  return format==='choice'?symbolic(t,prompt,correct,[w1+' / '+b.a,a.a+' / '+w2,w1+' / '+w2],clue,ex,l,format):{...openQ(t,prompt,correct,clue,l),ex};
+ }
+ return null;
+}
+function freshMathPair(t,l,format,senior,seen){
+ for(let i=0;i<80;i++){
+  const a=mathAdaptive(t,l,'choice',senior),b=mathAdaptive(t,l,'choice',senior);
+  if(!a||!b||!a.opts||!b.opts)return null;if(a.q===b.q)continue;
+  const prompt='Practise the same skill in two short steps.\n1. '+a.q+'\n2. '+b.q+'\n'+(format==='choice'?'Choose the answer pair.':'Type the two answers separated by a semicolon (;).');
+  if(seen.has(prompt))continue;
+  const correct=a.a+'; '+b.a, w1=chooseOne(a.opts.filter(o=>o!==a.a)),w2=chooseOne(b.opts.filter(o=>o!==b.a));
+  return symbolic(t,prompt,correct,[w1+'; '+b.a,a.a+'; '+w2,w1+'; '+w2],a.h+' Then: '+b.h,'1. '+a.ex+'\n2. '+b.ex,l,format);
+ }
+ return null
+}
 function generateAdaptive(k,t,l,fmt,senior,seen){
  let last=null;
  for(let i=0;i<45;i++){
@@ -423,7 +455,8 @@ function generateAdaptive(k,t,l,fmt,senior,seen){
   if(!last)last=q;
   if(!seen.has(q.key)){q.repeated=false;return q}
  }
- // Only after searching for fresh variants: revisit a previously seen item at its SAME level.
+ // Exhaust alternate combinations before offering an explicitly labelled review.
+ const fresh=freshMathPair(t,l,fmt,senior,seen)||freshReviewPair(k,t,l,fmt,senior,seen);if(fresh)return {...fresh,key:fresh.q,repeated:false};
  if(last){last.repeated=true;return last}
  return null
 }

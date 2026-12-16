@@ -43,7 +43,8 @@ window.AcademySync = (() => {
     for(const r of hs) {
       if(!r || !permitted[profile]?.includes(r.subject)||(!includeSeniorReading&&profile==='radin'&&r.subject==='reading'))continue;
       out.total++;
-      const status=r.status==='Independent'?'independent':r.status==='Supported'?'supported':r.status==='Parent review'?'review':'needsPractice';
+      const outcome=typeof learningOutcome==='function'?learningOutcome(r):r.status;
+      const status=outcome==='Independent'?'independent':outcome==='Supported'?'supported':outcome==='Parent review'?'review':'needsPractice';
       out[status]++;
       const sub=out.subjects[r.subject] || (out.subjects[r.subject]={total:0,independent:0,supported:0,review:0,needsPractice:0});
       sub.total++;sub[status]++;
