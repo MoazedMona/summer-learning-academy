@@ -1,13 +1,8 @@
 # Summer Learning Academy
+A responsive learning app for Years 5–6 and Years 9–10, with adaptive practice, hints, memory warm-ups and daily achievements.
 
-A responsive, browser-based study app with separate Years 5–6 and Years 9–10 profiles, adaptive questions, hints, memory practice and an achievement calendar.
+## Progress and privacy
+Learning history is retained in device-local browser storage. Optional Family Progress sync shares only aggregated completed-question counts, outcome counts and topic levels with a paired parent's device. Written answers, working, full questions and personal school reports are not sent to the database. Pairing codes are private and must never be committed to this public repository. The Supabase publishable key included in the browser configuration is public; it is not a database administrator key.
 
-## Publish with GitHub Pages
-
-1. Put these files in the root of a new repository on its main branch.
-2. Push the branch to GitHub.
-3. In the repository on GitHub.com, open Settings → Pages.
-4. Set Build and deployment source to Deploy from a branch; choose main and /(root), then Save.
-5. Wait for Pages to report the published URL.
-
-There is no server or build step. Learning history is stored in the browser on that device, and can be exported and restored via the Parent dashboard. Do not upload a learning-history backup to a public repository.
+## Hosting
+Deploy the main branch root using GitHub Pages. No local installation or build step is required. Optional online synchronization needs a separately configured Supabase database with private tables and token-checked functions. Do not upload local learning-history backups, private setup codes or secret keys to GitHub.
