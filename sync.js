@@ -15,7 +15,9 @@ window.AcademySync = (() => {
   try { const saved = JSON.parse(localStorage.getItem(KEY) || 'null'); if (saved && typeof saved === 'object') settings = {...initial,...saved,child:saved.child || {},lastUpload:saved.lastUpload || {}}; } catch {}
   let data = null, currentProfile = () => null, refresh = () => {}, rows = [], notice = '', busy = false, revealed = false, qrKey = null, pendingLink = null, onOpenPairing = () => {};
   const qrCache=new Map();
-  let scheduled = null, running = false, dirty = new Set(), revisions = {}, lastTry = 0;
+  let scheduled = null, running = false, dirty = new Set(), revisions = {}, lastTry = 0, lastRead = null, readError = '', reading = false, refreshedFor = null;
+  const uploadError = {};
+  let refreshStatus = () => {};
   const save = next => { try { localStorage.setItem(KEY, JSON.stringify(next)); settings = next; return true; } catch { notice = 'Could not save the family link on this device. Browser storage is unavailable.'; return false; } };
   const ensureDevice = () => {
     if (typeof settings.device === 'string' && /^[0-9a-f-]{36}$/.test(settings.device)) return settings.device;
@@ -63,7 +65,8 @@ window.AcademySync = (() => {
     clearTimeout(scheduled);scheduled=setTimeout(flush,2000);
   }
   async function flush() {
-    if(!configured||running||!navigator.onLine||!dirty.size)return;
+    if(!configured||running||!dirty.size)return;
+    if(!navigator.onLine){for(const k of dirty)uploadError[k]='Offline — reconnect to upload.';refreshStatus();return;}
     running=true;lastTry=Date.now();
     try {
       for (const profile of Array.from(dirty)) {
@@ -71,19 +74,27 @@ window.AcademySync = (() => {
         const revision=revisions[profile], device=ensureDevice();
         try {
           const ok=await rpc('academy_upload',{p_token:token,p_profile:kids[profile].id,p_device:device,p_summary:summary(profile)});
-          if(ok!==true)throw Error('This learning device is not paired or the family link is invalid.');
+          if(ok!==true)throw Error('Upload rejected. Check the family connection or pair using the correct original learning app.');
           if(revisions[profile]===revision)dirty.delete(profile);
-          save({...settings,lastUpload:{...settings.lastUpload,[profile]:now()}});
-        } catch(e) { notice=e.message; }
+          save({...settings,lastUpload:{...settings.lastUpload,[profile]:now()}});delete uploadError[profile];
+        } catch(e) { uploadError[profile]=e.message; }
       }
-    } finally {running=false;if(dirty.size&&navigator.onLine){clearTimeout(scheduled);scheduled=setTimeout(flush,15000)}}
+    } finally {running=false;refreshStatus();if(dirty.size&&navigator.onLine){clearTimeout(scheduled);scheduled=setTimeout(flush,15000)}}
   }
   async function pull() {
-    if(!settings.parent)throw Error('Enter your parent code first.');
-    const result = await rpc('academy_read',{p_token:settings.parent});
-    if(!Array.isArray(result))throw Error('Parent code is invalid or the link has been revoked.');
-    rows=result;notice='Updated '+now()+'.';
+    const token=settings.parent;
+    if(!token)throw Error('Connect the parent dashboard first.');
+    if(reading)return;
+    reading=true;refreshStatus();
+    try {
+      const result=await rpc('academy_read',{p_token:token});
+      if(settings.parent!==token)return;
+      if(!Array.isArray(result))throw Error('Parent code is invalid or the link has been revoked.');
+      rows=result;lastRead=now();readError='';refreshedFor=token;
+    } catch(e){if(settings.parent===token)readError=e.message;throw e}
+    finally{reading=false;refreshStatus()}
   }
+  function autoPull(){if(configured&&settings.parent&&!busy)pull().catch(()=>{})}
   // QR links carry the credentials only in the URL fragment. The fragment is
   // stripped immediately when opened; pairing requires an explicit tap.
   const baseLink=()=>location.origin+location.pathname;
@@ -131,24 +142,37 @@ window.AcademySync = (() => {
   const button = (action,label,cls='outline') => '<button class="'+cls+'" data-sync="'+action+'">'+h(label)+'</button>';
   const labels = {memory:'Memory',juniorMath:'Maths',reading:'Reading',writing:'Writing',brain:'Brain challenge',seniorMath:'Maths',physics:'Physics',chemistry:'Chemistry',biology:'Biology',earth:'Earth & Space',social:'Social Science'};
   function remoteCard(profile) {
-    const records=rows.filter(x=>x.profile===kids[profile].id);
-    const title=kids[profile].name;
-    if(!records.length)return '<div class="spaced"><strong>'+title+'</strong><p class="muted">No progress received yet. Pair this learner’s iPad and submit a question.</p></div>';
+    const records=refreshedFor===settings.parent?rows.filter(x=>Number(x.profile)===kids[profile].id):[];
+    const title=kids[profile].name, year=profile==='rayan'?'Years 5–6':'Years 9–10';
+    const top='<div class="learner-heading"><div class="learner-avatar '+profile+'">'+(profile==='rayan'?'⚽':'🚀')+'</div><div class="grow"><h3>'+title+'</h3><span class="muted">'+year+'</span></div>';
+    if(!records.length)return '<section class="learner-card">'+top+'<span class="sync-pill waiting">'+(reading?'Checking…':!settings.parent?'Not connected':readError?'Check connection':!lastRead?'Checking…':'Not received')+'</span></div><div class="learner-empty"><strong>'+(settings.parent?'No uploaded results yet':'Connect your parent view')+'</strong><p class="muted">'+(settings.parent?'On '+title+'’s original learning app, open Parent dashboard and tap Sync now.':'Pair this parent device to see '+title+'’s results.')+'</p></div></section>';
     const latest=records.reduce((best,x)=>Number(x.summary?.total||0)>Number(best.summary?.total||0)?x:best,records[0]), a=latest.summary||{}, d=new Date(), day=[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');
-    return '<div class="spaced"><div class="row"><h3 class="grow">'+title+'</h3><span class="badge">Synced</span></div><p class="muted">Last received: '+h(new Date(latest.updated_at).toLocaleString('en-NZ',{dateStyle:'medium',timeStyle:'short'}))+(records.length>1?' · Device with the most recorded answers (other devices not added to avoid double-counting)':'')+'</p><div class="miniGrid"><div class="metric"><b>'+h(a.total??0)+'</b>Completed</div><div class="metric"><b>'+h(a.days?.[day]||0)+'</b>Today</div><div class="metric"><b>'+h(a.independent??0)+'</b>Independent</div></div><p class="muted">'+h(a.supported??0)+' with support · '+h(a.review??0)+' written / review · '+h(a.needsPractice??0)+' needs practice</p>'+Object.entries(a.subjects||{}).map(([k,s])=>'<div class="spaced"><b>'+h(labels[k]||k)+'</b> <span class="muted">'+h(s.total)+' completed · '+h(s.independent)+' independent</span><div class="filter">'+Object.entries(a.skills?.[k]||{}).map(([t,st])=>'<span class="badge">'+h(t)+' · L'+h(st.level)+(st.practice?' · Practise':st.mastered?' · Mastered':'')+'</span>').join('')+'</div></div>').join('')+'</div>';
+    const total=Number(a.total||0), independent=Number(a.independent||0), rate=total?Math.round(independent/total*100)+'%':'—';
+    return '<section class="learner-card">'+top+'<span class="sync-pill '+(readError?'waiting':'good')+'">'+(readError?'Last known':total?'Synced':'Paired · no answers')+'</span></div><div class="family-metrics"><div><span>Completed</span><b>'+h(total)+'</b></div><div><span>Today</span><b>'+h(a.days?.[day]||0)+'</b></div><div><span>Independent</span><b>'+h(rate)+'</b></div></div><div class="outcomes"><span>'+h(independent)+' independent</span><span>'+h(a.supported??0)+' with help</span><span>'+h(a.review??0)+' for review</span><span>'+h(a.needsPractice??0)+' needs practice</span></div>'+(total?'':'<div class="note">The connection worked, but this copy of the app has no answers. If '+title+' already studied, pair inside the original Home Screen app or browser instead.</div>')+'<p class="muted">Last upload: '+h(new Date(latest.updated_at).toLocaleString('en-NZ',{dateStyle:'medium',timeStyle:'short'}))+(records.length>1?' · Showing the device with the most recorded answers, to avoid double-counting.':'')+'</p><h4>Subject progress</h4>'+permitted[profile].map(k=>{const sub=a.subjects?.[k], count=Number(sub?.total||0), good=Number(sub?.independent||0), skills=Object.entries(a.skills?.[k]||{});return '<div class="subject-row"><div class="row"><strong class="grow">'+h(labels[k]||k)+'</strong><span class="muted">'+h(count)+' completed</span></div><div class="bar"><i style="width:'+(count?Math.min(100,good/count*100):0)+'%"></i></div>'+(skills.length?'<details><summary>Topic levels</summary><div class="filter">'+skills.map(([t,st])=>'<span class="badge">'+h(t)+' · L'+h(st.level)+(st.practice?' · Practise':st.mastered?' · Mastered':'')+'</span>').join('')+'</div></details>':'')+'</div>'}).join('')+'</section>';
+  }
+  function remotePanel(){
+    return '<div class="dashboard-connection"><div><span class="sync-pill '+(settings.parent?(readError?'waiting':'good'):'waiting')+'">'+(settings.parent?'Parent view connected':'Parent view not connected')+'</span><p class="muted">'+(readError?'Unable to refresh: '+h(readError):reading?'Checking online progress…':settings.parent?(lastRead?'Last checked: '+h(lastRead):'Waiting for first refresh…'):'Connect once to see both children here.')+'</p></div>'+(settings.parent?button('refresh','↻ Refresh results','primary'):'')+'</div><div class="family-grid">'+remoteCard('rayan')+remoteCard('radin')+'</div>';
+  }
+  function deviceStatus(profile){
+    const count=summary(profile).total, connected=Boolean(settings.child[profile]);
+    return '<div class="device-info"><span class="sync-pill '+(connected?(uploadError[profile]?'waiting':'good'):'waiting')+'">'+(connected?(uploadError[profile]?'Sync problem':'Paired'):'Not paired here')+'</span><p><strong>'+count+'</strong> answers saved in this app.</p>'+(connected?'<p class="muted">'+(uploadError[profile]?h(uploadError[profile]):dirty.has(profile)?'Upload pending…':'Last upload: '+h(settings.lastUpload[profile]||'waiting for sync'))+'</p>':'')+(connected&&!count?'<p class="muted warning">If there should be earlier answers, this may be a different browser from the original learning app.</p>':'')+'</div>';
+  }
+  function deviceCard(profile){
+    const kid=kids[profile];
+    return '<section class="pair-card"><strong>'+kid.name+'’s learning device</strong><div id="device-status-'+profile+'">'+deviceStatus(profile)+'</div>'+(settings.child[profile]?'<div class="row">'+button('upload:'+profile,'Sync now','primary')+button('forgetChild:'+profile,'Disconnect this device')+'</div>':'<label>Learning-device code<input id="syncChild-'+profile+'" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="SLA-'+kid.prefix+'-…"></label>'+button('pairChild:'+profile,'Pair '+kid.name+'’s device','primary'))+'</section>';
   }
   function panel(profile) {
     if(!configured)return '<article class="card sync-card"><h2>Family progress</h2><p>Online sync is awaiting setup. All practice stays saved on this device.</p></article>';
-    const connected=settings.child[profile], parent=settings.parent;
-    let body='<article class="card sync-card"><h2>Family progress</h2><p class="muted">See learning counts, accuracy and topic levels on the parent’s device. Questions, written answers and reasoning never leave the learning device.</p>';
+    const parent=settings.parent;
+    let body='<article class="card sync-card"><h2>Family progress</h2><p class="muted">Both learners, all synced results in one place. Written answers and reasoning stay on each learner’s device.</p>';
     if(notice)body+='<div class="note" role="status">'+h(notice)+'</div>';
     if(pendingLink){
       const isChild=pendingLink.kind==='child', name=isChild?kids[pendingLink.profile].name:'Parent';
       const count=isChild?summary(pendingLink.profile).total:0;
       body+='<div class="pair-incoming"><strong>'+h(name)+' pairing ready</strong><p>'+ (isChild?'This browser has '+h(count)+' saved answers for '+h(name)+'. If you normally study in an iPad Home Screen app and these counts look wrong, copy the code and paste it into that original app instead.':'Connect your private parent dashboard on this device'+(pendingLink.generated?' and keep the two learner codes here.':'.'))+'</p><div class="row">'+button('acceptLink',isChild?'Pair this device':'Connect parent view','primary')+button('copyIncoming',pendingLink.bundle?'Copy family link instead':'Copy code instead')+button('cancelLink','Cancel')+'</div></div>';
     }
+    body+='<div id="family-results">'+remotePanel()+'</div>';
     if(parent) {
-      body+='<div class="row"><span class="badge grow">Parent view connected</span>'+button('refresh','Refresh','primary')+'</div>'+remoteCard('rayan')+remoteCard('radin');
       body+='<div class="spaced"><strong>Private family pairing</strong><p class="muted">No typing needed. Scan a QR code or tap Copy code. Only share each learner’s code with their own iPad.</p>'+button('toggleCodes',revealed?'Hide pairing options':'Show codes & QR');
       if(revealed){
         body+=pairCard('parent','Your parent phone',settings.generated?'Scan on your own phone to transfer parent access AND both learner codes.':'Scan on your own device to connect parent access.');
@@ -158,18 +182,19 @@ window.AcademySync = (() => {
         body+='<details><summary>Show code text (manual backup)</summary>'+['parent','rayan','radin'].filter(k=>pairingValue(k)).map(k=>'<label>'+h(k==='parent'?'Parent':kids[k].name)+'<input class="sync-code" readonly value="'+h(pairingValue(k))+'"></label>').join('')+'</details>';
       }
       body+='</div>';
-      body+='<div class="row">'+button('forgetParent','Disconnect parent')+button('erase','Delete online summaries')+'</div>';
+      body+='<details><summary>Manage family connection</summary><div class="row">'+button('forgetParent','Disconnect parent')+button('erase','Delete online summaries')+'</div></details>';
     } else {
       body+='<details><summary>Set up a new family link</summary><p class="muted">Enter the one-time setup code. This device generates your private parent code and the boys’ individual pairing codes.</p><label>Setup code<input id="syncSetup" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="SLA-A-…"></label>'+button('activate','Set up family','primary')+'</details><label>Parent code<input id="syncParent" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="SLA-P-…"></label>'+button('pairParent','Connect parent view','primary');
     }
-    body+='<div class="spaced"><h3>'+h(kids[profile].name)+'’s learning device</h3>';
-    if(connected)body+='<p class="muted">Paired. Last upload: '+h(settings.lastUpload[profile]||'waiting for sync')+'</p><div class="row">'+button('upload','Sync now','primary')+button('forgetChild','Disconnect this device')+'</div>';
-    else body+='<p class="muted">On '+h(kids[profile].name)+'’s iPad, enter their private learning-device pairing code. Existing history will be shared as counts only.</p><label>Learning-device code<input id="syncChild" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="SLA-'+kids[profile].prefix+'-…"></label>'+button('pairChild','Pair this iPad','primary');
-    return body+'</div></article>';
+    body+='<details class="device-settings" '+((pendingLink?.kind==='child'||Object.keys(settings.child).length||!parent)?'open':'')+'><summary>Learning device connections</summary><p class="muted">On each child’s original learning app, pair their own profile. If already paired, tap Sync now and check the saved answer count.</p><div class="family-grid">'+deviceCard('rayan')+deviceCard('radin')+'</div></details>';
+    return body+'</article>';
   }
   async function action(name) {
     if(busy||!configured)return;
-    const profile=currentProfile(),kid=kids[profile];if(!kid)return;
+    let profile=currentProfile()||'rayan';
+    if(/^(pairChild|upload|forgetChild):(?:rayan|radin)$/.test(name)){const parts=name.split(':');name=parts[0];profile=parts[1]}
+    if(name==='acceptLink'&&pendingLink?.kind==='child')profile=pendingLink.profile;
+    const kid=kids[profile];
     const val=id=>(document.getElementById(id)?.value||'').trim();
     if(name==='toggleCodes'){revealed=!revealed;qrKey=null;qrCache.clear();refresh();return}
     if(name.startsWith('qr:')){const k=name.slice(3);qrKey=qrKey===k?null:k;refresh();return}
@@ -181,10 +206,10 @@ window.AcademySync = (() => {
       }catch(e){notice=e.message}refresh();return;
     }
     const useLink=name==='acceptLink'&&pendingLink?pendingLink:null;
-    if(useLink){if(useLink.kind==='child'&&useLink.profile!==profile){notice='Switch to '+kids[useLink.profile].name+' first.';refresh();return}name=useLink.kind==='child'?'pairChild':'pairParent';if(name==='pairParent'&&settings.parent&&settings.parent!==useLink.code&&!confirm('Replace the parent connection on this device? Local learning history stays unchanged.'))return;}
-    if(name==='forgetParent'){if(confirm('Disconnect the parent view on this device? Your online summaries remain available with the parent code.')){save({...settings,parent:null,generated:null});rows=[];revealed=false;qrKey=null;qrCache.clear();notice='Parent view disconnected.';refresh()}return}
-    if(name==='forgetChild'){if(confirm('Disconnect online syncing on this device? Local learning history is unchanged.')){const child={...settings.child};delete child[profile];dirty.delete(profile);save({...settings,child});notice='Learning device disconnected.';refresh()}return}
-    const setup=val('syncSetup'),parent=useLink?.kind==='parent'?useLink.code:val('syncParent'),child=useLink?.kind==='child'?useLink.code:val('syncChild');
+    if(useLink){name=useLink.kind==='child'?'pairChild':'pairParent';if(name==='pairParent'&&settings.parent&&settings.parent!==useLink.code&&!confirm('Replace the parent connection on this device? Local learning history stays unchanged.'))return;}
+    if(name==='forgetParent'){if(confirm('Disconnect the parent view on this device? Your online summaries remain available with the parent code.')){save({...settings,parent:null,generated:null});rows=[];lastRead=null;readError='';refreshedFor=null;revealed=false;qrKey=null;qrCache.clear();notice='Parent view disconnected.';refresh()}return}
+    if(name==='forgetChild'){if(confirm('Disconnect online syncing on this device? Local learning history is unchanged.')){const child={...settings.child};delete child[profile];dirty.delete(profile);delete uploadError[profile];save({...settings,child});notice='Learning device disconnected.';refresh()}return}
+    const setup=val('syncSetup'),parent=useLink?.kind==='parent'?useLink.code:val('syncParent'),child=useLink?.kind==='child'?useLink.code:val('syncChild-'+profile);
     if(name==='erase'&&!confirm('Permanently delete the online summaries and revoke all family codes? Local answers on each iPad are not deleted.'))return;
     busy=true;notice='Connecting…';refresh();
     try {
@@ -202,34 +227,35 @@ window.AcademySync = (() => {
         const result=await rpc('academy_read',{p_token:parent});
         if(!Array.isArray(result))throw Error('Parent code is invalid or revoked.');
         if(!save({...settings,parent,generated:useLink?.generated||(settings.parent===parent?settings.generated:null)}))throw Error('Could not save parent link.');
-        rows=result;pendingLink=null;revealed=Boolean(useLink?.generated);notice='Parent view connected.';
+        rows=result;lastRead=now();readError='';refreshedFor=parent;pendingLink=null;revealed=Boolean(useLink?.generated);notice='Parent view connected.';
       } else if(name==='pairChild'){
         if(!validCode(child,kid.prefix))throw Error('Enter the pairing code for '+kid.name+'.');
         const ok=await rpc('academy_upload',{p_token:child,p_profile:kid.id,p_device:ensureDevice(),p_summary:summary(profile)});
         if(ok!==true)throw Error('Pairing code is invalid or revoked.');
         if(!save({...settings,child:{...settings.child,[profile]:child},lastUpload:{...settings.lastUpload,[profile]:now()}}))throw Error('Could not save the pairing.');
-        pendingLink=null;notice='Paired! Completed questions will sync automatically.';
+        pendingLink=null;delete uploadError[profile];notice=kid.name+' paired! '+summary(profile).total+' saved answers uploaded. Future answers sync automatically.';if(settings.parent)await pull();
       } else if(name==='refresh')await pull();
-      else if(name==='upload'){markDirty(profile);await flush();if(!dirty.has(profile))notice='Summary uploaded.'}
+      else if(name==='upload'){markDirty(profile);await flush();notice=uploadError[profile]||(!dirty.has(profile)?kid.name+': '+summary(profile).total+' saved answers uploaded.':'Upload pending — keep this app open and connected.');if(settings.parent&&!dirty.has(profile))await pull();}
       else if(name==='erase'){
         if(!settings.parent)throw Error('Parent code required.');
         const ok=await rpc('academy_erase',{p_token:settings.parent});
         if(ok!==true)throw Error('Could not delete online summaries.');
-        save({...initial,device:settings.device});rows=[];dirty.clear();revealed=false;qrKey=null;qrCache.clear();notice='Online summaries deleted and family codes revoked. Local history remains on each device.';
+        save({...initial,device:settings.device});rows=[];lastRead=null;readError='';refreshedFor=null;dirty.clear();revealed=false;qrKey=null;qrCache.clear();notice='Online summaries deleted and family codes revoked. Local history remains on each device.';
       }
     } catch(e){notice=e.message||'Unable to sync. Local history is safe.'}
     finally{busy=false;refresh()}
   }
   function init(options) {
-    data=options.data;currentProfile=options.profile;refresh=options.refresh;onOpenPairing=options.openPairing||(()=>{});
+    data=options.data;currentProfile=options.profile;refresh=options.refresh;refreshStatus=options.refreshStatus||refresh;onOpenPairing=options.openPairing||(()=>{});
     document.addEventListener('click', e=>{const b=e.target.closest?.('[data-sync]');if(!b)return;e.preventDefault();action(b.dataset.sync)});
     if(configured){
       addEventListener('hashchange',consumeLink);setTimeout(consumeLink,0);
-      addEventListener('online',()=>{for(const k of Object.keys(settings.child))markDirty(k)});
-      addEventListener('focus',()=>{for(const k of Object.keys(settings.child))markDirty(k);if(settings.parent&&options.parentVisible()&&!busy&&!document.activeElement?.matches?.('.sync-card input'))pull().then(refresh).catch(()=>{})});
-      setInterval(()=>{if(settings.parent&&options.parentVisible()&&!busy&&!document.activeElement?.matches?.('.sync-card input'))pull().then(refresh).catch(()=>{});if(dirty.size&&Date.now()-lastTry>12500)flush()},20000);
+      addEventListener('online',()=>{for(const k of Object.keys(settings.child))markDirty(k);if(options.parentVisible())autoPull()});
+      addEventListener('focus',()=>{for(const k of Object.keys(settings.child))markDirty(k);if(options.parentVisible())autoPull()});
+      setInterval(()=>{if(options.parentVisible())autoPull();if(dirty.size&&Date.now()-lastTry>12500)flush()},15000);
+      document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'){for(const k of Object.keys(settings.child))markDirty(k);if(options.parentVisible())autoPull()}else if(dirty.size)flush()});
       for(const k of Object.keys(settings.child))markDirty(k);
     }
   }
-  return {init,panel,markDirty,refreshParent:()=>{if(configured&&settings.parent&&!busy)pull().then(refresh).catch(e=>{notice=e.message;refresh()})}};
+  return {init,panel,markDirty,remotePanel,deviceStatus,refreshParent:autoPull};
 })();

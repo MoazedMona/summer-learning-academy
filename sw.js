@@ -1,5 +1,5 @@
-const CACHE='summer-learning-v4';
-const ASSETS=['./index.html','./style.css?v=4','./questions.js?v=2','./adaptive.js?v=2','./sync-config.js?v=4','./qr.js?v=4','./sync.js?v=4','./app.js?v=4','./manifest.webmanifest','./icon.png','./icon-512.png'];
+const CACHE='summer-learning-v5';
+const ASSETS=['./index.html','./style.css?v=5','./questions.js?v=2','./adaptive.js?v=2','./sync-config.js?v=5','./qr.js?v=5','./sync.js?v=5','./app.js?v=5','./manifest.webmanifest','./icon.png','./icon-512.png'];
 const assetURLs=new Set(ASSETS.map(a=>new URL(a,self.location.href).href));
 self.addEventListener('install',e=>{e.waitUntil(caches.open(CACHE).then(c=>c.addAll(ASSETS)));self.skipWaiting()});
 self.addEventListener('activate',e=>{e.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(k=>k.startsWith('summer-learning-')&&k!==CACHE).map(k=>caches.delete(k)))).then(()=>self.clients.claim()))});
